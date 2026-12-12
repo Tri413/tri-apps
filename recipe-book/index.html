@@ -154,7 +154,7 @@ footer {
     </select>
     <button id="addBtn">+ Add Recipe</button>
     <button class="secondary" id="cloudBtn">Cloud Sync</button>
-    <span id="cloudStatus" class="cloud-status"></span>
+    <span id="cloudStatus" class="cloud-status" role="status" aria-live="polite"></span>
     <div class="export-import">
       <button class="secondary" id="exportBtn">Export</button>
       <button class="secondary" id="importBtn">Import</button>
@@ -251,7 +251,7 @@ footer {
 <div id="cloudModal" class="modal">
   <div class="modal-content">
     <h2>Cloud Sync (JSONBin.io)</h2>
-    <p style="font-size:0.9rem; color:var(--muted);">Optional. Create a free account at <a href="https://jsonbin.io" target="_blank">jsonbin.io</a>, make a private bin, then paste the Bin ID and an Access Key (with read+write permission) below. Data syncs automatically when configured. The key stays only in your browser.</p>
+    <p style="font-size:0.9rem; color:var(--muted);">Optional. Create a free account at <a href="https://jsonbin.io" target="_blank" rel="noopener noreferrer">jsonbin.io</a>, make a private bin whose contents are a JSON array of recipes, then paste the Bin ID and an Access Key with read and write permission. The key stays only in your browser. This page loads the latest bin when it opens. Saving settings loads the cloud copy first and merges by recipe id, so this device cannot replace recipes it has not seen.</p>
     <div class="form-group">
       <label for="binId">Bin ID</label>
       <input type="text" id="binId" placeholder="e.g. 65f...">
@@ -273,16 +273,36 @@ footer {
 <script>
 const STORAGE_KEY = 'myRecipeBook';
 const CLOUD_KEY = 'myRecipeBookCloud';
+const PENDING_KEY = 'myRecipeBookPending';
+const REFRESH_AFTER_MS = 60 * 1000;
+const MIN_ATTEMPT_GAP_MS = 15 * 1000;
+const MAX_SYNC_ATTEMPTS = 3;
 
 let recipes = [];
+let pendingOps = [];
+let opSeq = 0;
 let editingId = null;
 let currentDetailId = null;
 let cloudConfig = { binId: '', accessKey: '' };
+let syncState = 'idle';
+let syncError = '';
+let lastSyncAt = 0;
+let lastAttemptAt = 0;
+let initFinished = false;
+let syncChain = Promise.resolve();
+
+function enqueue(task) {
+  const run = syncChain.then(() => task(), () => task());
+  syncChain = run.then(() => {}, () => {});
+  return run;
+}
 
 function loadLocal() {
   try {
     const data = localStorage.getItem(STORAGE_KEY);
-    return data ? JSON.parse(data) : null;
+    if (!data) return null;
+    const parsed = JSON.parse(data);
+    return Array.isArray(parsed) ? parsed : null;
   } catch (e) {
     return null;
   }
@@ -295,64 +315,453 @@ function saveLocal() {
 function loadCloudConfig() {
   try {
     const data = localStorage.getItem(CLOUD_KEY);
-    if (data) cloudConfig = JSON.parse(data);
+    if (!data) return;
+    const parsed = JSON.parse(data);
+    if (!parsed || typeof parsed !== 'object') return;
+    const binId = typeof parsed.binId === 'string' ? parsed.binId.trim() : '';
+    const accessKey = typeof parsed.accessKey === 'string' ? parsed.accessKey.trim() : '';
+    cloudConfig = { binId, accessKey };
   } catch (e) {}
 }
 
 function saveCloudConfig() {
-  localStorage.setItem(CLOUD_KEY, JSON.stringify(cloudConfig));
-  updateCloudStatus();
+  localStorage.setItem(CLOUD_KEY, JSON.stringify({
+    binId: cloudConfig.binId || '',
+    accessKey: cloudConfig.accessKey || ''
+  }));
+  renderSyncStatus();
 }
 
-function updateCloudStatus() {
-  const el = document.getElementById('cloudStatus');
-  if (cloudConfig.binId && cloudConfig.accessKey) {
-    el.textContent = '☁ Cloud on';
-    el.style.color = '#2a7';
-  } else {
-    el.textContent = '';
-  }
+function isCloudConfigured() {
+  return !!(cloudConfig.binId && cloudConfig.accessKey);
 }
 
-async function cloudFetch(method = 'GET', body = null) {
-  if (!cloudConfig.binId || !cloudConfig.accessKey) return null;
-  const url = `https://api.jsonbin.io/v3/b/${cloudConfig.binId}`;
-  const headers = {
-    'X-Access-Key': cloudConfig.accessKey,
-    'Content-Type': 'application/json'
-  };
-  try {
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body ? JSON.stringify(body) : undefined
-    });
-    if (!res.ok) throw new Error(await res.text());
-    if (method === 'GET') {
-      const data = await res.json();
-      return data.record;
-    }
-    return true;
-  } catch (e) {
-    console.error('Cloud error', e);
-    return null;
-  }
-}
-
-async function loadFromCloud() {
-  const remote = await cloudFetch('GET');
-  if (Array.isArray(remote)) {
-    recipes = remote;
-    saveLocal();
-    render();
-    return true;
+function isPendingOp(op) {
+  if (!op || typeof op !== 'object') return false;
+  if (op.type === 'delete') return op.id != null && op.id !== '';
+  if (op.type === 'upsert') {
+    return !!(op.recipe && typeof op.recipe === 'object' && op.recipe.id != null && op.recipe.id !== '');
   }
   return false;
 }
 
-async function saveToCloud() {
-  if (!cloudConfig.binId || !cloudConfig.accessKey) return;
-  await cloudFetch('PUT', recipes);
+function loadPending() {
+  pendingOps = [];
+  try {
+    const data = localStorage.getItem(PENDING_KEY);
+    if (!data) return;
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return;
+    for (const op of parsed) {
+      if (!isPendingOp(op)) continue;
+      if (typeof op.seq === 'number' && op.seq > opSeq) opSeq = op.seq;
+      if (typeof op.seq !== 'number') op.seq = ++opSeq;
+      pendingOps.push(op);
+    }
+  } catch (e) {
+    pendingOps = [];
+  }
+}
+
+function savePending() {
+  localStorage.setItem(PENDING_KEY, JSON.stringify(pendingOps));
+}
+
+function nextSeq() {
+  opSeq += 1;
+  return opSeq;
+}
+
+function opTargetId(op) {
+  return op.type === 'delete' ? op.id : op.recipe.id;
+}
+
+function pushOp(op) {
+  if (!isPendingOp(op)) return false;
+  const id = opTargetId(op);
+  op.seq = nextSeq();
+  pendingOps = pendingOps.filter(existing => opTargetId(existing) !== id);
+  pendingOps.push(op);
+  return true;
+}
+
+function dropApplied(ops) {
+  const applied = new Set(ops.map(op => op.seq));
+  pendingOps = pendingOps.filter(op => !applied.has(op.seq));
+  savePending();
+}
+
+function renderSyncStatus() {
+  const el = document.getElementById('cloudStatus');
+  if (!el) return;
+  if (!isCloudConfigured()) {
+    el.textContent = '';
+    el.style.color = '';
+    el.removeAttribute('title');
+    return;
+  }
+  if (syncState === 'syncing') {
+    el.textContent = 'Syncing…';
+    el.style.color = '#6b6b6b';
+    el.title = 'Checking the cloud bin';
+  } else   if (syncState === 'error') {
+    el.textContent = 'Sync failed';
+    el.style.color = '#c44';
+    el.title = syncError
+      ? syncError + '. The cloud bin was not overwritten.'
+      : 'The cloud bin was not overwritten.';
+  } else if (syncState === 'synced') {
+    el.textContent = '☁ Synced';
+    el.style.color = '#2a7';
+    el.title = 'Recipes match the latest cloud bin';
+  } else {
+    el.textContent = '☁ Cloud on';
+    el.style.color = '#2a7';
+    el.title = 'Cloud sync is on';
+  }
+}
+
+function setSyncStatus(state, message) {
+  syncState = state;
+  if (state === 'error') syncError = message || 'Could not sync';
+  if (state === 'synced') {
+    syncError = '';
+    lastSyncAt = Date.now();
+  }
+  if (state === 'syncing') lastAttemptAt = Date.now();
+  renderSyncStatus();
+  if (state === 'error') console.error('Recipe sync failed:', syncError);
+}
+
+function cloneValue(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = canonicalize(value[key]);
+    return out;
+  }
+  return value;
+}
+
+function sameJson(a, b) {
+  try {
+    return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
+  } catch (e) {
+    return false;
+  }
+}
+
+function applyOps(list, ops) {
+  const next = cloneValue(Array.isArray(list) ? list : []);
+  for (const op of ops) {
+    if (!isPendingOp(op)) continue;
+    if (op.type === 'delete') {
+      for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i] && next[i].id === op.id) next.splice(i, 1);
+      }
+    } else {
+      const idx = next.findIndex(item => item && item.id === op.recipe.id);
+      if (idx === -1) next.push(cloneValue(op.recipe));
+      else next[idx] = { ...next[idx], ...cloneValue(op.recipe) };
+    }
+  }
+  return next;
+}
+
+function mergeById(remote, local) {
+  const merged = cloneValue(Array.isArray(remote) ? remote : []);
+  const seen = new Set();
+  for (const recipe of merged) {
+    if (recipe && recipe.id != null && recipe.id !== '') seen.add(recipe.id);
+  }
+  for (const recipe of Array.isArray(local) ? local : []) {
+    if (!recipe || recipe.id == null || recipe.id === '') continue;
+    if (seen.has(recipe.id)) continue;
+    merged.push(cloneValue(recipe));
+    seen.add(recipe.id);
+  }
+  return merged;
+}
+
+function planOps(remote, ops) {
+  return {
+    list: applyOps(remote, ops),
+    upsertIds: ops.filter(op => op.type === 'upsert').map(op => op.recipe.id),
+    deletedIds: ops.filter(op => op.type === 'delete').map(op => op.id)
+  };
+}
+
+function planConnect(remote, localSnapshot, ops) {
+  const remoteIds = new Set();
+  for (const recipe of remote) {
+    if (recipe && recipe.id != null && recipe.id !== '') remoteIds.add(recipe.id);
+  }
+  const upsertIds = [];
+  for (const recipe of localSnapshot) {
+    if (recipe && recipe.id != null && recipe.id !== '' && !remoteIds.has(recipe.id)) {
+      upsertIds.push(recipe.id);
+    }
+  }
+  for (const op of ops) {
+    if (op.type === 'upsert') upsertIds.push(op.recipe.id);
+  }
+  return {
+    list: applyOps(mergeById(remote, localSnapshot), ops),
+    upsertIds,
+    deletedIds: ops.filter(op => op.type === 'delete').map(op => op.id)
+  };
+}
+
+// Refuses a write that would drop or rewrite a cloud recipe this change did not target.
+function preservesOthers(remote, planned) {
+  const deleted = new Set(planned.deletedIds || []);
+  const upserted = new Set(planned.upsertIds || []);
+  const used = new Set();
+  for (const recipe of remote) {
+    if (!recipe || typeof recipe !== 'object' || recipe.id == null || recipe.id === '') {
+      const idx = planned.list.findIndex((item, i) => !used.has(i) && sameJson(item, recipe));
+      if (idx === -1) return false;
+      used.add(idx);
+      continue;
+    }
+    if (deleted.has(recipe.id)) continue;
+    const idx = planned.list.findIndex((item, i) => !used.has(i) && item && item.id === recipe.id);
+    if (idx === -1) return false;
+    if (!upserted.has(recipe.id) && !sameJson(planned.list[idx], recipe)) return false;
+    used.add(idx);
+  }
+  return true;
+}
+
+async function cloudRequest(method, body) {
+  if (!isCloudConfigured()) return { ok: false, error: 'Cloud sync is not set up' };
+  lastAttemptAt = Date.now();
+  const url = 'https://api.jsonbin.io/v3/b/' + encodeURIComponent(cloudConfig.binId);
+  try {
+    const res = await fetch(url, {
+      method,
+      cache: 'no-store',
+      headers: {
+        'X-Access-Key': cloudConfig.accessKey,
+        'Content-Type': 'application/json'
+      },
+      body: method === 'GET' ? undefined : JSON.stringify(body)
+    });
+    if (!res.ok) {
+      return { ok: false, error: 'Cloud ' + method.toLowerCase() + ' failed (' + res.status + ')' };
+    }
+    if (method === 'GET') {
+      const data = await res.json();
+      if (!data || !Array.isArray(data.record)) {
+        return { ok: false, error: 'Cloud bin is not a list of recipes' };
+      }
+      return { ok: true, record: data.record };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: 'Could not reach JSONBin' };
+  }
+}
+
+// Fetch the latest bin, apply one planned change, and do not keep a write
+// unless a follow-up read matches it. JSONBin has no compare-and-swap.
+async function syncWrite(plan) {
+  let lastError = 'Could not confirm the cloud update';
+  let lastRecord = null;
+  for (let attempt = 0; attempt < MAX_SYNC_ATTEMPTS; attempt++) {
+    const fetched = await cloudRequest('GET');
+    if (!fetched.ok) {
+      return { ok: false, stage: 'get', error: fetched.error || 'Could not load the cloud bin', record: lastRecord };
+    }
+    lastRecord = fetched.record;
+    const planned = plan(fetched.record);
+    if (!planned || !Array.isArray(planned.list)) {
+      return { ok: false, stage: 'guard', error: 'Could not prepare the cloud update', record: fetched.record };
+    }
+    if (!preservesOthers(fetched.record, planned)) {
+      return {
+        ok: false,
+        stage: 'guard',
+        error: 'Sync stopped so cloud recipes would not be overwritten',
+        record: fetched.record
+      };
+    }
+    if (sameJson(planned.list, fetched.record)) {
+      return { ok: true, wrote: false, record: fetched.record };
+    }
+    const put = await cloudRequest('PUT', planned.list);
+    if (!put.ok) {
+      return { ok: false, stage: 'put', error: put.error || 'Could not save to the cloud', record: fetched.record };
+    }
+    const verify = await cloudRequest('GET');
+    if (verify.ok && sameJson(verify.record, planned.list)) {
+      return { ok: true, wrote: true, record: verify.record };
+    }
+    if (verify.ok) {
+      lastRecord = verify.record;
+      lastError = 'The cloud changed while saving';
+      continue;
+    }
+    lastError = 'Saved, but the cloud copy could not be confirmed';
+  }
+  return { ok: false, stage: 'verify', error: lastError, record: lastRecord };
+}
+
+function publishRecipes(next) {
+  if (!Array.isArray(next)) return;
+  recipes = next;
+  saveLocal();
+  render();
+  if (!currentDetailId) return;
+  if (document.getElementById('formModal').classList.contains('open')) return;
+  const still = recipes.find(r => r && r.id === currentDetailId);
+  if (!still) closeDetail();
+  else showDetail(still.id);
+}
+
+function showMergedLocally(record) {
+  if (!Array.isArray(record)) return;
+  publishRecipes(applyOps(record, pendingOps));
+}
+
+async function writePending() {
+  let latest = null;
+  for (let guard = 0; guard < 5 && pendingOps.length; guard++) {
+    const ops = pendingOps.slice();
+    const result = await syncWrite(remote => planOps(remote, ops));
+    if (!result.ok) {
+      showMergedLocally(result.record);
+      setSyncStatus('error', result.error || 'Could not sync');
+      return result;
+    }
+    latest = result.record;
+    dropApplied(ops);
+    publishRecipes(applyOps(latest, pendingOps));
+  }
+  if (pendingOps.length) {
+    setSyncStatus('error', 'Some changes still need to sync');
+    return { ok: false, error: 'Some changes still need to sync', record: latest };
+  }
+  setSyncStatus('synced');
+  return { ok: true, record: latest || recipes };
+}
+
+async function pullAndMaybeFlush() {
+  if (!isCloudConfigured()) return { ok: true };
+  setSyncStatus('syncing');
+  if (pendingOps.length) return writePending();
+  const fetched = await cloudRequest('GET');
+  if (!fetched.ok) {
+    setSyncStatus('error', fetched.error || 'Could not load cloud recipes');
+    return fetched;
+  }
+  if (pendingOps.length) return writePending();
+  publishRecipes(fetched.record);
+  setSyncStatus('synced');
+  return { ok: true, record: fetched.record };
+}
+
+function refreshFromCloud() {
+  return enqueue(() => pullAndMaybeFlush());
+}
+
+function flushPending() {
+  return enqueue(() => pullAndMaybeFlush());
+}
+
+function queueChange(op) {
+  if (!pushOp(op)) return Promise.resolve({ ok: false });
+  recipes = applyOps(recipes, [op]);
+  saveLocal();
+  savePending();
+  render();
+  if (!isCloudConfigured()) return Promise.resolve({ ok: true });
+  return flushPending();
+}
+
+function connectMessage(result, wrote) {
+  if (!result.ok) {
+    if (result.stage === 'get') return 'Could not load the bin. Nothing was uploaded.';
+    if (result.stage === 'put') return 'The bin was read, but saving failed. Cloud recipes were not replaced.';
+    if (result.stage === 'guard') return 'Sync stopped so cloud recipes would not be overwritten.';
+    return 'The cloud changed while saving. Recipes on this device were kept and will retry.';
+  }
+  const n = recipes.length;
+  const noun = n === 1 ? 'recipe' : 'recipes';
+  if (!wrote) return 'Loaded ' + n + ' ' + noun + ' from cloud.';
+  return 'Merged with the cloud. ' + n + ' ' + noun + ' synced. Existing cloud recipes were kept.';
+}
+
+async function mergeOnConnect() {
+  const localSnapshot = cloneValue(recipes);
+  setSyncStatus('syncing');
+  let latest = null;
+  let wrote = false;
+  for (let guard = 0; guard < 5; guard++) {
+    const ops = pendingOps.slice();
+    const result = await syncWrite(remote => planConnect(remote, localSnapshot, ops));
+    if (!result.ok) {
+      if (Array.isArray(result.record)) {
+        const remoteIds = new Set();
+        for (const recipe of result.record) {
+          if (recipe && recipe.id != null && recipe.id !== '') remoteIds.add(recipe.id);
+        }
+        for (const recipe of localSnapshot) {
+          if (!recipe || recipe.id == null || recipe.id === '' || remoteIds.has(recipe.id)) continue;
+          if (pendingOps.some(op => opTargetId(op) === recipe.id)) continue;
+          pushOp({ type: 'upsert', recipe });
+        }
+        savePending();
+        publishRecipes(applyOps(mergeById(result.record, localSnapshot), pendingOps));
+      }
+      setSyncStatus('error', result.error || 'Could not sync');
+      return { ok: false, message: connectMessage(result) };
+    }
+    if (result.wrote) wrote = true;
+    latest = result.record;
+    dropApplied(ops);
+    if (!pendingOps.length) break;
+  }
+  if (pendingOps.length) {
+    publishRecipes(applyOps(latest || localSnapshot, pendingOps));
+    setSyncStatus('error', 'Some changes still need to sync');
+    return { ok: false, message: 'Merged, but some changes still need to sync. Cloud recipes were not replaced.' };
+  }
+  publishRecipes(latest || localSnapshot);
+  setSyncStatus('synced');
+  return { ok: true, message: connectMessage({ ok: true }, wrote) };
+}
+
+async function replaceWithCloud() {
+  setSyncStatus('syncing');
+  const fetched = await cloudRequest('GET');
+  if (!fetched.ok) {
+    setSyncStatus('error', fetched.error || 'Could not load cloud recipes');
+    return { ok: false, message: 'Could not load from cloud. Recipes on this device were left as they are.' };
+  }
+  const dropped = pendingOps.length > 0;
+  pendingOps = [];
+  savePending();
+  publishRecipes(fetched.record);
+  setSyncStatus('synced');
+  const n = recipes.length;
+  let message = 'Loaded ' + n + ' recipe' + (n === 1 ? '' : 's') + ' from cloud.';
+  if (dropped) message += ' Unsynced changes on this device were discarded.';
+  return { ok: true, message };
+}
+
+function maybeRefresh() {
+  if (!initFinished || document.visibilityState === 'hidden') return;
+  if (!isCloudConfigured() || syncState === 'syncing') return;
+  const now = Date.now();
+  if (now - lastSyncAt < REFRESH_AFTER_MS) return;
+  if (now - lastAttemptAt < MIN_ATTEMPT_GAP_MS) return;
+  lastAttemptAt = now;
+  refreshFromCloud();
 }
 
 function getSampleRecipes() {
@@ -400,35 +809,51 @@ function getSampleRecipes() {
   ];
 }
 
+
+function textOf(value) {
+  if (value == null) return '';
+  return typeof value === 'string' ? value : String(value);
+}
+
 async function init() {
   loadCloudConfig();
-  updateCloudStatus();
-  let local = loadLocal();
-  if (cloudConfig.binId && cloudConfig.accessKey) {
-    const loaded = await loadFromCloud();
-    if (!loaded && !local) {
-      recipes = getSampleRecipes();
-      saveLocal();
-      await saveToCloud();
-    } else if (!loaded && local) {
-      recipes = local;
+  loadPending();
+  const stored = loadLocal();
+  const hadStored = Array.isArray(stored);
+  recipes = hadStored ? stored : [];
+  renderSyncStatus();
+  try {
+    if (!isCloudConfigured()) {
+      if (!hadStored) {
+        recipes = getSampleRecipes();
+        saveLocal();
+      }
+      render();
+      return;
     }
-    // if loaded, recipes already set
-  } else {
-    recipes = local || getSampleRecipes();
-    if (!local) saveLocal();
+    setSyncStatus('syncing');
+    const result = await refreshFromCloud();
+    if (!result || !result.ok) {
+      if (!hadStored && recipes.length === 0) {
+        recipes = getSampleRecipes();
+        saveLocal();
+      }
+      render();
+    }
+  } finally {
+    initFinished = true;
   }
-  render();
 }
 
 function render() {
   const search = document.getElementById('search').value.toLowerCase();
   const cat = document.getElementById('categoryFilter').value;
   const filtered = recipes.filter(r => {
-    const matchesSearch = !search ||
-      r.title.toLowerCase().includes(search) ||
-      r.ingredients.toLowerCase().includes(search) ||
-      (r.notes && r.notes.toLowerCase().includes(search));
+    if (!r || typeof r !== 'object') return false;
+    const title = textOf(r.title).toLowerCase();
+    const ingredients = textOf(r.ingredients).toLowerCase();
+    const notes = textOf(r.notes).toLowerCase();
+    const matchesSearch = !search || title.includes(search) || ingredients.includes(search) || notes.includes(search);
     const matchesCat = !cat || r.category === cat;
     return matchesSearch && matchesCat;
   });
@@ -446,32 +871,45 @@ function render() {
   filtered.forEach(r => {
     const card = document.createElement('div');
     card.className = 'card';
+    const meta = [textOf(r.servings) ? textOf(r.servings) + ' servings' : '', textOf(r.time)].filter(Boolean).join(' · ');
     card.innerHTML = `
-      <div class="category-badge">${r.category}</div>
-      <h3>${escapeHtml(r.title)}</h3>
-      <div class="meta">${r.servings ? r.servings + ' servings' : ''} ${r.time ? '· ' + r.time : ''}</div>
+      <div class="category-badge">${escapeHtml(textOf(r.category))}</div>
+      <h3>${escapeHtml(textOf(r.title))}</h3>
+      <div class="meta">${escapeHtml(meta)}</div>
     `;
-    card.onclick = () => showDetail(r.id);
+    if (r.id != null && r.id !== '') card.onclick = () => showDetail(r.id);
     grid.appendChild(card);
   });
 }
 
 function escapeHtml(text) {
   const div = document.createElement('div');
-  div.textContent = text;
+  div.textContent = text == null ? '' : String(text);
   return div.innerHTML;
+}
+
+function setSelectValue(id, value, fallback) {
+  const select = document.getElementById(id);
+  const wanted = value || fallback;
+  if (wanted && ![...select.options].some(option => option.value === wanted)) {
+    const option = document.createElement('option');
+    option.value = wanted;
+    option.textContent = wanted;
+    select.appendChild(option);
+  }
+  select.value = wanted || fallback || '';
 }
 
 function openForm(recipe = null) {
   editingId = recipe ? recipe.id : null;
   document.getElementById('formTitle').textContent = recipe ? 'Edit Recipe' : 'Add Recipe';
-  document.getElementById('title').value = recipe ? recipe.title : '';
-  document.getElementById('category').value = recipe ? recipe.category : 'Seafood';
-  document.getElementById('servings').value = recipe ? (recipe.servings || '') : '';
-  document.getElementById('time').value = recipe ? (recipe.time || '') : '';
-  document.getElementById('ingredients').value = recipe ? recipe.ingredients : '';
-  document.getElementById('instructions').value = recipe ? recipe.instructions : '';
-  document.getElementById('notes').value = recipe ? (recipe.notes || '') : '';
+  document.getElementById('title').value = recipe ? textOf(recipe.title) : '';
+  setSelectValue('category', recipe ? recipe.category : '', 'Seafood');
+  document.getElementById('servings').value = recipe ? textOf(recipe.servings) : '';
+  document.getElementById('time').value = recipe ? textOf(recipe.time) : '';
+  document.getElementById('ingredients').value = recipe ? textOf(recipe.ingredients) : '';
+  document.getElementById('instructions').value = recipe ? textOf(recipe.instructions) : '';
+  document.getElementById('notes').value = recipe ? textOf(recipe.notes) : '';
   document.getElementById('formModal').classList.add('open');
 }
 
@@ -481,17 +919,19 @@ function closeForm() {
 }
 
 function showDetail(id) {
-  const r = recipes.find(x => x.id === id);
+  const r = recipes.find(x => x && x.id === id);
   if (!r) return;
   currentDetailId = id;
-  document.getElementById('detailTitle').textContent = r.title;
-  document.getElementById('detailMeta').textContent = 
-    `${r.category}${r.servings ? ' · ' + r.servings + ' servings' : ''}${r.time ? ' · ' + r.time : ''}`;
-  document.getElementById('detailIngredients').textContent = r.ingredients;
-  document.getElementById('detailInstructions').textContent = r.instructions;
+  document.getElementById('detailTitle').textContent = textOf(r.title);
+  const bits = [textOf(r.category)];
+  if (textOf(r.servings)) bits.push(textOf(r.servings) + ' servings');
+  if (textOf(r.time)) bits.push(textOf(r.time));
+  document.getElementById('detailMeta').textContent = bits.join(' · ');
+  document.getElementById('detailIngredients').textContent = textOf(r.ingredients);
+  document.getElementById('detailInstructions').textContent = textOf(r.instructions);
   const notesSection = document.getElementById('notesSection');
-  if (r.notes) {
-    document.getElementById('detailNotes').textContent = r.notes;
+  if (textOf(r.notes)) {
+    document.getElementById('detailNotes').textContent = textOf(r.notes);
     notesSection.style.display = 'block';
   } else {
     notesSection.style.display = 'none';
@@ -504,20 +944,8 @@ function closeDetail() {
   currentDetailId = null;
 }
 
-function afterChange() {
-  saveLocal();
-  saveToCloud(); // fire and forget
-  render();
-}
-
-// Event listeners
-document.getElementById('addBtn').onclick = () => openForm();
-document.getElementById('cancelBtn').onclick = closeForm;
-document.getElementById('closeDetailBtn').onclick = closeDetail;
-
-document.getElementById('recipeForm').onsubmit = (e) => {
-  e.preventDefault();
-  const recipe = {
+function readRecipeForm() {
+  return {
     id: editingId || crypto.randomUUID(),
     title: document.getElementById('title').value.trim(),
     category: document.getElementById('category').value,
@@ -527,19 +955,36 @@ document.getElementById('recipeForm').onsubmit = (e) => {
     instructions: document.getElementById('instructions').value.trim(),
     notes: document.getElementById('notes').value.trim()
   };
-  if (editingId) {
-    const idx = recipes.findIndex(r => r.id === editingId);
-    if (idx !== -1) recipes[idx] = recipe;
-  } else {
-    recipes.push(recipe);
-  }
-  afterChange();
+}
+
+function readCloudForm() {
+  const binId = document.getElementById('binId').value.trim();
+  const accessKey = document.getElementById('accessKey').value.trim();
+  if (!binId || !accessKey) return null;
+  return { binId, accessKey };
+}
+
+function setCloudMessage(text, ok) {
+  const el = document.getElementById('cloudMessage');
+  el.textContent = text;
+  el.style.color = ok === true ? '#2a7' : ok === false ? '#c44' : '#6b6b6b';
+}
+
+// Event listeners
+document.getElementById('addBtn').onclick = () => openForm();
+document.getElementById('cancelBtn').onclick = closeForm;
+document.getElementById('closeDetailBtn').onclick = closeDetail;
+
+document.getElementById('recipeForm').onsubmit = (e) => {
+  e.preventDefault();
+  const recipe = readRecipeForm();
+  queueChange({ type: 'upsert', recipe });
   closeForm();
   closeDetail();
 };
 
 document.getElementById('editBtn').onclick = () => {
-  const r = recipes.find(x => x.id === currentDetailId);
+  const r = recipes.find(x => x && x.id === currentDetailId);
   if (r) {
     closeDetail();
     openForm(r);
@@ -548,9 +993,9 @@ document.getElementById('editBtn').onclick = () => {
 
 document.getElementById('deleteBtn').onclick = () => {
   if (!currentDetailId || !confirm('Delete this recipe?')) return;
-  recipes = recipes.filter(r => r.id !== currentDetailId);
-  afterChange();
+  const id = currentDetailId;
   closeDetail();
+  queueChange({ type: 'delete', id });
 };
 
 document.getElementById('search').oninput = render;
@@ -560,7 +1005,7 @@ document.getElementById('exportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify(recipes, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `recipes-${new Date().toISOString().slice(0,10)}.json`;
+  a.download = 'recipes-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click();
 };
 
@@ -569,19 +1014,41 @@ document.getElementById('importFile').onchange = (e) => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = (ev) => {
+  reader.onload = async (ev) => {
     try {
       const imported = JSON.parse(ev.target.result);
-      if (Array.isArray(imported)) {
-        if (confirm(`Import ${imported.length} recipes? This will replace your current collection.`)) {
-          recipes = imported;
-          afterChange();
-          alert('Imported successfully.');
-        }
-      } else {
+      if (!Array.isArray(imported)) {
         alert('Invalid file format.');
+        return;
       }
-    } catch {
+      const cloudOn = isCloudConfigured();
+      const question = cloudOn
+        ? 'Import ' + imported.length + ' recipes? They will be merged by id. Recipes already in the cloud that are not in this file are kept.'
+        : 'Import ' + imported.length + ' recipes? This will replace your current collection.';
+      if (!confirm(question)) return;
+      if (!cloudOn) {
+        recipes = imported.map(item => (item && typeof item === 'object') ? { ...item } : item);
+        pendingOps = [];
+        savePending();
+        saveLocal();
+        render();
+        alert('Imported successfully.');
+        return;
+      }
+      for (const item of imported) {
+        if (!item || typeof item !== 'object') continue;
+        const recipe = { ...item };
+        if (recipe.id == null || recipe.id === '') recipe.id = crypto.randomUUID();
+        if (!pushOp({ type: 'upsert', recipe })) continue;
+        recipes = applyOps(recipes, [{ type: 'upsert', recipe }]);
+      }
+      saveLocal();
+      savePending();
+      render();
+      const result = await flushPending();
+      if (result && result.ok) alert('Imported and merged with the cloud.');
+      else alert('Imported on this device, but cloud sync failed. The bin was not replaced.');
+    } catch (err) {
       alert('Could not read the file.');
     }
   };
@@ -589,46 +1056,74 @@ document.getElementById('importFile').onchange = (e) => {
   e.target.value = '';
 };
 
-// Cloud modal
 document.getElementById('cloudBtn').onclick = () => {
   document.getElementById('binId').value = cloudConfig.binId || '';
   document.getElementById('accessKey').value = cloudConfig.accessKey || '';
-  document.getElementById('cloudMessage').textContent = '';
+  setCloudMessage('', null);
   document.getElementById('cloudModal').classList.add('open');
 };
 document.getElementById('closeCloudBtn').onclick = () => document.getElementById('cloudModal').classList.remove('open');
 
 document.getElementById('saveCloudBtn').onclick = async () => {
-  cloudConfig.binId = document.getElementById('binId').value.trim();
-  cloudConfig.accessKey = document.getElementById('accessKey').value.trim();
+  const next = readCloudForm();
+  if (!next) {
+    setCloudMessage('Enter both a Bin ID and an Access Key.', false);
+    return;
+  }
+  cloudConfig = next;
+  setSyncStatus('syncing');
   saveCloudConfig();
-  document.getElementById('cloudMessage').textContent = 'Saving to cloud…';
-  const ok = await cloudFetch('PUT', recipes);
-  document.getElementById('cloudMessage').textContent = ok ? 'Saved and synced!' : 'Failed — check Bin ID and Access Key.';
+  setCloudMessage('Loading from cloud…', null);
+  try {
+    const outcome = await enqueue(() => mergeOnConnect());
+    setCloudMessage(outcome.message, outcome.ok);
+  } catch (e) {
+    setSyncStatus('error', 'Could not sync');
+    setCloudMessage('Could not load the bin. Nothing was uploaded.', false);
+  }
 };
 
 document.getElementById('loadCloudBtn').onclick = async () => {
-  document.getElementById('cloudMessage').textContent = 'Loading from cloud…';
-  const ok = await loadFromCloud();
-  document.getElementById('cloudMessage').textContent = ok ? 'Loaded from cloud!' : 'Failed — check settings or bin content.';
+  const next = readCloudForm();
+  if (!next) {
+    setCloudMessage('Enter both a Bin ID and an Access Key.', false);
+    return;
+  }
+  cloudConfig = next;
+  setSyncStatus('syncing');
+  saveCloudConfig();
+  setCloudMessage('Loading from cloud…', null);
+  try {
+    const outcome = await enqueue(() => replaceWithCloud());
+    setCloudMessage(outcome.message, outcome.ok);
+  } catch (e) {
+    setSyncStatus('error', 'Could not load cloud recipes');
+    setCloudMessage('Could not load from cloud. Recipes on this device were left as they are.', false);
+  }
 };
 
 document.getElementById('clearCloudBtn').onclick = () => {
   cloudConfig = { binId: '', accessKey: '' };
+  syncState = 'idle';
+  syncError = '';
   saveCloudConfig();
   document.getElementById('binId').value = '';
   document.getElementById('accessKey').value = '';
-  document.getElementById('cloudMessage').textContent = 'Cloud settings cleared.';
+  setCloudMessage('Cloud settings cleared. Recipes on this device were kept.', true);
 };
 
-// Close modals on background click
 document.querySelectorAll('.modal').forEach(m => {
   m.onclick = (e) => {
     if (e.target === m) m.classList.remove('open');
   };
 });
 
-// Init
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') maybeRefresh();
+});
+window.addEventListener('focus', maybeRefresh);
+window.addEventListener('pageshow', maybeRefresh);
+
 init();
 </script>
 </body>
