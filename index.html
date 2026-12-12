@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tri-Apps</title>
+<meta name="description" content="A collection of small, useful web apps by Chris Snyder (Tri413).">
+<meta name="theme-color" content="#c45c26">
+<style>
+:root {
+  --bg: #f7f4ef;
+  --card: #ffffff;
+  --accent: #c45c26;
+  --accent-dark: #a34a1d;
+  --text: #2c2c2c;
+  --muted: #6b6b6b;
+  --border: #e5e0d8;
+  --shadow: 0 2px 8px rgba(0,0,0,0.06);
+}
+* { box-sizing: border-box; }
+body {
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  margin: 0;
+  padding: 0;
+  line-height: 1.5;
+  min-height: 100vh;
+}
+header {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding: 2rem 1.5rem 1.5rem;
+  text-align: center;
+}
+h1 { margin: 0; font-size: 2.2rem; color: var(--accent); }
+.subtitle { margin: 0.4rem 0 0; color: var(--muted); font-size: 1.05rem; }
+.container { max-width: 1000px; margin: 2.5rem auto; padding: 0 1.25rem; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1.5rem;
+}
+.card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 1.4rem 1.3rem;
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+  display: block;
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+.card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 6px 16px rgba(0,0,0,0.08);
+}
+.card h2 { margin: 0 0 0.5rem; font-size: 1.3rem; color: var(--accent); }
+.card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+.badge {
+  display: inline-block;
+  background: #f0e6dc;
+  color: var(--accent);
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin-bottom: 0.75rem;
+}
+footer {
+  text-align: center;
+  padding: 2.5rem 1rem 2rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+footer a { color: var(--accent); text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+@media (max-width: 600px) {
+  h1 { font-size: 1.8rem; }
+  header { padding: 1.5rem 1rem; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tri-Apps</h1>
+  <p class="subtitle">Small, useful web apps</p>
+</header>
+
+<main class="container">
+  <div class="grid">
+    <a class="card" href="recipe-book/">
+      <div class="badge">Personal</div>
+      <h2>Recipe Book</h2>
+      <p>A private recipe collection with search, categories, and optional cloud sync. Works on any device.</p>
+    </a>
+
+    <!-- Future apps go here -->
+    <!--
+    <a class="card" href="another-app/">
+      <div class="badge">Tool</div>
+      <h2>Another App</h2>
+      <p>Short description of the next app.</p>
+    </a>
+    -->
+  </div>
+</main>
+
+<footer>
+  <p>Built by <a href="https://github.com/tri413" target="_blank" rel="noopener">Chris Snyder</a> · 
+  <a href="https://github.com/tri413/Tri-Apps" target="_blank" rel="noopener">View on GitHub</a></p>
+</footer>
+</body>
+</html>
