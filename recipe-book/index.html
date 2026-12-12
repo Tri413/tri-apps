@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Recipe Book</title>
+<meta name="description" content="Personal recipe collection with search, categories, and optional cloud sync via JSONBin.">
+<meta name="theme-color" content="#c45c26">
+<style>
+:root {
+  --bg: #f7f4ef;
+  --card: #ffffff;
+  --accent: #c45c26;
+  --accent-dark: #a34a1d;
+  --text: #2c2c2c;
+  --muted: #6b6b6b;
+  --border: #e5e0d8;
+  --shadow: 0 2px 8px rgba(0,0,0,0.06);
+}
+* { box-sizing: border-box; }
+body {
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  margin: 0;
+  padding: 0;
+  line-height: 1.5;
+}
+header {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding: 1.2rem 1.5rem;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  box-shadow: var(--shadow);
+}
+h1 { margin: 0; font-size: 1.6rem; color: var(--accent); }
+.subtitle { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.9rem; }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin-top: 1rem;
+}
+input[type="search"], select, input[type="text"], input[type="password"], textarea {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 1rem;
+  font-family: inherit;
+}
+input[type="search"] { flex: 1; min-width: 180px; }
+button {
+  background: var(--accent);
+  color: white;
+  border: none;
+  padding: 0.6rem 1.1rem;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 500;
+}
+button:hover { background: var(--accent-dark); }
+button.secondary { background: #eee; color: var(--text); }
+button.danger { background: #c44; }
+.container { max-width: 1100px; margin: 1.5rem auto; padding: 0 1rem; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1.2rem;
+}
+.card {
+  background: var(--card);
+  border-radius: 12px;
+  padding: 1.1rem;
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: transform 0.15s;
+}
+.card:hover { transform: translateY(-2px); }
+.card h3 { margin: 0 0 0.4rem; font-size: 1.15rem; }
+.category-badge {
+  display: inline-block;
+  background: #f0e6dc;
+  color: var(--accent);
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}
+.meta { color: var(--muted); font-size: 0.85rem; }
+.empty { text-align: center; color: var(--muted); padding: 3rem 1rem; }
+.modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.45);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 1rem;
+}
+.modal.open { display: flex; }
+.modal-content {
+  background: var(--card);
+  border-radius: 12px;
+  max-width: 700px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 1.5rem;
+  box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+}
+.modal-content h2 { margin-top: 0; }
+.form-group { margin-bottom: 1rem; }
+.form-group label { display: block; font-weight: 600; margin-bottom: 0.3rem; font-size: 0.9rem; }
+textarea { width: 100%; min-height: 120px; resize: vertical; }
+.actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1.2rem; }
+.detail-section { margin: 1rem 0; }
+.detail-section h4 { margin: 0 0 0.4rem; color: var(--accent); }
+pre { white-space: pre-wrap; font-family: inherit; margin: 0; }
+footer {
+  text-align: center;
+  padding: 2rem 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.export-import { display: flex; gap: 0.5rem; }
+.cloud-status { font-size: 0.8rem; color: var(--muted); margin-left: 0.5rem; }
+@media (max-width: 600px) {
+  .toolbar { flex-direction: column; align-items: stretch; }
+  h1 { font-size: 1.4rem; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>My Recipe Book</h1>
+  <p class="subtitle">All your favorite recipes in one place — local + optional cloud sync</p>
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Search recipes…" aria-label="Search recipes">
+    <select id="categoryFilter" aria-label="Filter by category">
+      <option value="">All categories</option>
+      <option value="Seafood">Seafood</option>
+      <option value="Grilling">Grilling</option>
+      <option value="Baking">Baking</option>
+      <option value="Sides">Sides</option>
+      <option value="Other">Other</option>
+    </select>
+    <button id="addBtn">+ Add Recipe</button>
+    <button class="secondary" id="cloudBtn">Cloud Sync</button>
+    <span id="cloudStatus" class="cloud-status"></span>
+    <div class="export-import">
+      <button class="secondary" id="exportBtn">Export</button>
+      <button class="secondary" id="importBtn">Import</button>
+      <input type="file" id="importFile" accept=".json" hidden>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <div id="recipeGrid" class="grid"></div>
+  <div id="emptyState" class="empty" style="display:none;">
+    <p>No recipes yet. Add your first one!</p>
+  </div>
+</main>
+
+<footer>
+  Data is stored in your browser (and optionally synced to JSONBin.io). Works when hosted on GitHub Pages or any static host.
+</footer>
+
+<!-- Add / Edit Modal -->
+<div id="formModal" class="modal">
+  <div class="modal-content">
+    <h2 id="formTitle">Add Recipe</h2>
+    <form id="recipeForm">
+      <div class="form-group">
+        <label for="title">Title</label>
+        <input type="text" id="title" required>
+      </div>
+      <div class="form-group">
+        <label for="category">Category</label>
+        <select id="category">
+          <option value="Seafood">Seafood</option>
+          <option value="Grilling">Grilling</option>
+          <option value="Baking">Baking</option>
+          <option value="Sides">Sides</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="servings">Servings (optional)</label>
+        <input type="text" id="servings" placeholder="e.g. 4">
+      </div>
+      <div class="form-group">
+        <label for="time">Time (optional)</label>
+        <input type="text" id="time" placeholder="e.g. 30 min">
+      </div>
+      <div class="form-group">
+        <label for="ingredients">Ingredients</label>
+        <textarea id="ingredients" required placeholder="One ingredient per line"></textarea>
+      </div>
+      <div class="form-group">
+        <label for="instructions">Instructions</label>
+        <textarea id="instructions" required placeholder="Step by step"></textarea>
+      </div>
+      <div class="form-group">
+        <label for="notes">Notes (optional)</label>
+        <textarea id="notes" placeholder="Tips, variations, source…"></textarea>
+      </div>
+      <div class="actions">
+        <button type="submit">Save Recipe</button>
+        <button type="button" class="secondary" id="cancelBtn">Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Detail Modal -->
+<div id="detailModal" class="modal">
+  <div class="modal-content">
+    <h2 id="detailTitle"></h2>
+    <div id="detailMeta" class="meta"></div>
+    <div class="detail-section">
+      <h4>Ingredients</h4>
+      <pre id="detailIngredients"></pre>
+    </div>
+    <div class="detail-section">
+      <h4>Instructions</h4>
+      <pre id="detailInstructions"></pre>
+    </div>
+    <div class="detail-section" id="notesSection" style="display:none;">
+      <h4>Notes</h4>
+      <pre id="detailNotes"></pre>
+    </div>
+    <div class="actions">
+      <button id="editBtn">Edit</button>
+      <button class="danger" id="deleteBtn">Delete</button>
+      <button class="secondary" id="closeDetailBtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Cloud Settings Modal -->
+<div id="cloudModal" class="modal">
+  <div class="modal-content">
+    <h2>Cloud Sync (JSONBin.io)</h2>
+    <p style="font-size:0.9rem; color:var(--muted);">Optional. Create a free account at <a href="https://jsonbin.io" target="_blank">jsonbin.io</a>, make a private bin, then paste the Bin ID and an Access Key (with read+write permission) below. Data syncs automatically when configured. The key stays only in your browser.</p>
+    <div class="form-group">
+      <label for="binId">Bin ID</label>
+      <input type="text" id="binId" placeholder="e.g. 65f...">
+    </div>
+    <div class="form-group">
+      <label for="accessKey">Access Key</label>
+      <input type="password" id="accessKey" placeholder="Your JSONBin Access Key">
+    </div>
+    <div class="actions">
+      <button id="saveCloudBtn">Save & Sync Now</button>
+      <button class="secondary" id="loadCloudBtn">Load from Cloud</button>
+      <button class="secondary" id="clearCloudBtn">Clear Settings</button>
+      <button class="secondary" id="closeCloudBtn">Close</button>
+    </div>
+    <p id="cloudMessage" style="margin-top:1rem; font-size:0.9rem;"></p>
+  </div>
+</div>
+
+<script>
+const STORAGE_KEY = 'myRecipeBook';
+const CLOUD_KEY = 'myRecipeBookCloud';
+
+let recipes = [];
+let editingId = null;
+let currentDetailId = null;
+let cloudConfig = { binId: '', accessKey: '' };
+
+function loadLocal() {
+  try {
+    const data = localStorage.getItem(STORAGE_KEY);
+    return data ? JSON.parse(data) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveLocal() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(recipes));
+}
+
+function loadCloudConfig() {
+  try {
+    const data = localStorage.getItem(CLOUD_KEY);
+    if (data) cloudConfig = JSON.parse(data);
+  } catch (e) {}
+}
+
+function saveCloudConfig() {
+  localStorage.setItem(CLOUD_KEY, JSON.stringify(cloudConfig));
+  updateCloudStatus();
+}
+
+function updateCloudStatus() {
+  const el = document.getElementById('cloudStatus');
+  if (cloudConfig.binId && cloudConfig.accessKey) {
+    el.textContent = '☁ Cloud on';
+    el.style.color = '#2a7';
+  } else {
+    el.textContent = '';
+  }
+}
+
+async function cloudFetch(method = 'GET', body = null) {
+  if (!cloudConfig.binId || !cloudConfig.accessKey) return null;
+  const url = `https://api.jsonbin.io/v3/b/${cloudConfig.binId}`;
+  const headers = {
+    'X-Access-Key': cloudConfig.accessKey,
+    'Content-Type': 'application/json'
+  };
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if (!res.ok) throw new Error(await res.text());
+    if (method === 'GET') {
+      const data = await res.json();
+      return data.record;
+    }
+    return true;
+  } catch (e) {
+    console.error('Cloud error', e);
+    return null;
+  }
+}
+
+async function loadFromCloud() {
+  const remote = await cloudFetch('GET');
+  if (Array.isArray(remote)) {
+    recipes = remote;
+    saveLocal();
+    render();
+    return true;
+  }
+  return false;
+}
+
+async function saveToCloud() {
+  if (!cloudConfig.binId || !cloudConfig.accessKey) return;
+  await cloudFetch('PUT', recipes);
+}
+
+function getSampleRecipes() {
+  return [
+    {
+      id: crypto.randomUUID(),
+      title: "Thai-Style Slow Cooker Pork Ribs",
+      category: "Grilling",
+      servings: "4–6",
+      time: "6–8 hours",
+      ingredients: "3–4 lbs pork baby back or spare ribs (cut to fit slow cooker)\n⅓ cup soy sauce\n⅓ cup brown sugar (packed)\n3 tbsp fish sauce (or extra soy sauce)\n2 tbsp rice vinegar or lime juice\n1–2 tbsp Thai sweet chili sauce (or sriracha + honey)\n4 garlic cloves, minced\n1 tbsp fresh ginger, grated\n1 tsp black pepper\nOptional: 1 stalk lemongrass (bruised) or 1 tsp lime zest\nFor serving: chopped cilantro, chopped peanuts, lime wedges, green onions",
+      instructions: "1. Remove membrane from back of ribs if present. Cut into pieces that fit your slow cooker.\n2. Mix soy sauce, brown sugar, fish sauce, vinegar/lime juice, sweet chili sauce, garlic, ginger, and pepper until sugar dissolves.\n3. Place ribs in slow cooker. Pour sauce over them. Add lemongrass if using.\n4. Cover and cook on low 6–8 hours (or high 4–5 hours) until tender.\n5. Optional: Transfer to baking sheet, brush with extra sauce, broil 3–5 min to caramelize.\n6. Serve with cilantro, peanuts, green onions, and lime wedges. Great with rice.",
+      notes: "Very forgiving. Adjust heat with more/less chili sauce. Excellent leftovers."
+    },
+    {
+      id: crypto.randomUUID(),
+      title: "Grilled Swordfish with Lemon-Herb Butter",
+      category: "Seafood",
+      servings: "4",
+      time: "20 min",
+      ingredients: "4 swordfish steaks (6–8 oz each)\n2 tbsp olive oil\nSalt and pepper\n4 tbsp butter\n2 garlic cloves, minced\n1 lemon (zest + juice)\n2 tbsp fresh parsley or dill, chopped",
+      instructions: "1. Preheat grill to medium-high.\n2. Brush fish with oil and season with salt and pepper.\n3. Grill 4–5 minutes per side until just opaque.\n4. Melt butter, add garlic, lemon zest, and juice. Cook 1 minute. Stir in herbs.\n5. Serve fish topped with the lemon-herb butter.",
+      notes: "Works with rockfish too. Don't overcook."
+    },
+    {
+      id: crypto.randomUUID(),
+      title: "Grilled Skirt Steak",
+      category: "Grilling",
+      servings: "4",
+      time: "15 min + marinate",
+      ingredients: "1.5–2 lb skirt steak\n3 tbsp soy sauce\n2 tbsp olive oil\n1 tbsp Worcestershire\n2 garlic cloves, minced\n1 tsp black pepper\nOptional: 1 tsp brown sugar or honey",
+      instructions: "1. Mix marinade. Coat steak and marinate 30 min–2 hours.\n2. Heat grill to high.\n3. Grill 2–4 minutes per side for medium-rare.\n4. Rest 5 minutes, slice thinly against the grain.",
+      notes: "Slice against the grain. Great with chimichurri."
+    },
+    {
+      id: crypto.randomUUID(),
+      title: "Classic French Bread",
+      category: "Baking",
+      servings: "1 loaf",
+      time: "3 hours",
+      ingredients: "3 cups bread flour\n1 1/4 cups warm water\n2 tsp salt\n1 tsp sugar\n2 1/4 tsp active dry yeast\n1 tbsp olive oil",
+      instructions: "1. Dissolve yeast and sugar in warm water; sit 5–10 min until foamy.\n2. Mix flour and salt, add yeast mixture and oil. Knead 8–10 min.\n3. Rise in oiled bowl 1–1.5 hours until doubled.\n4. Shape, second rise 30–45 min.\n5. Score and bake at 450°F with steam 20–25 min.",
+      notes: "Spray with water in first 10 min for crispier crust."
+    }
+  ];
+}
+
+async function init() {
+  loadCloudConfig();
+  updateCloudStatus();
+  let local = loadLocal();
+  if (cloudConfig.binId && cloudConfig.accessKey) {
+    const loaded = await loadFromCloud();
+    if (!loaded && !local) {
+      recipes = getSampleRecipes();
+      saveLocal();
+      await saveToCloud();
+    } else if (!loaded && local) {
+      recipes = local;
+    }
+    // if loaded, recipes already set
+  } else {
+    recipes = local || getSampleRecipes();
+    if (!local) saveLocal();
+  }
+  render();
+}
+
+function render() {
+  const search = document.getElementById('search').value.toLowerCase();
+  const cat = document.getElementById('categoryFilter').value;
+  const filtered = recipes.filter(r => {
+    const matchesSearch = !search ||
+      r.title.toLowerCase().includes(search) ||
+      r.ingredients.toLowerCase().includes(search) ||
+      (r.notes && r.notes.toLowerCase().includes(search));
+    const matchesCat = !cat || r.category === cat;
+    return matchesSearch && matchesCat;
+  });
+
+  const grid = document.getElementById('recipeGrid');
+  const empty = document.getElementById('emptyState');
+  grid.innerHTML = '';
+
+  if (filtered.length === 0) {
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+
+  filtered.forEach(r => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="category-badge">${r.category}</div>
+      <h3>${escapeHtml(r.title)}</h3>
+      <div class="meta">${r.servings ? r.servings + ' servings' : ''} ${r.time ? '· ' + r.time : ''}</div>
+    `;
+    card.onclick = () => showDetail(r.id);
+    grid.appendChild(card);
+  });
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+function openForm(recipe = null) {
+  editingId = recipe ? recipe.id : null;
+  document.getElementById('formTitle').textContent = recipe ? 'Edit Recipe' : 'Add Recipe';
+  document.getElementById('title').value = recipe ? recipe.title : '';
+  document.getElementById('category').value = recipe ? recipe.category : 'Seafood';
+  document.getElementById('servings').value = recipe ? (recipe.servings || '') : '';
+  document.getElementById('time').value = recipe ? (recipe.time || '') : '';
+  document.getElementById('ingredients').value = recipe ? recipe.ingredients : '';
+  document.getElementById('instructions').value = recipe ? recipe.instructions : '';
+  document.getElementById('notes').value = recipe ? (recipe.notes || '') : '';
+  document.getElementById('formModal').classList.add('open');
+}
+
+function closeForm() {
+  document.getElementById('formModal').classList.remove('open');
+  editingId = null;
+}
+
+function showDetail(id) {
+  const r = recipes.find(x => x.id === id);
+  if (!r) return;
+  currentDetailId = id;
+  document.getElementById('detailTitle').textContent = r.title;
+  document.getElementById('detailMeta').textContent = 
+    `${r.category}${r.servings ? ' · ' + r.servings + ' servings' : ''}${r.time ? ' · ' + r.time : ''}`;
+  document.getElementById('detailIngredients').textContent = r.ingredients;
+  document.getElementById('detailInstructions').textContent = r.instructions;
+  const notesSection = document.getElementById('notesSection');
+  if (r.notes) {
+    document.getElementById('detailNotes').textContent = r.notes;
+    notesSection.style.display = 'block';
+  } else {
+    notesSection.style.display = 'none';
+  }
+  document.getElementById('detailModal').classList.add('open');
+}
+
+function closeDetail() {
+  document.getElementById('detailModal').classList.remove('open');
+  currentDetailId = null;
+}
+
+function afterChange() {
+  saveLocal();
+  saveToCloud(); // fire and forget
+  render();
+}
+
+// Event listeners
+document.getElementById('addBtn').onclick = () => openForm();
+document.getElementById('cancelBtn').onclick = closeForm;
+document.getElementById('closeDetailBtn').onclick = closeDetail;
+
+document.getElementById('recipeForm').onsubmit = (e) => {
+  e.preventDefault();
+  const recipe = {
+    id: editingId || crypto.randomUUID(),
+    title: document.getElementById('title').value.trim(),
+    category: document.getElementById('category').value,
+    servings: document.getElementById('servings').value.trim(),
+    time: document.getElementById('time').value.trim(),
+    ingredients: document.getElementById('ingredients').value.trim(),
+    instructions: document.getElementById('instructions').value.trim(),
+    notes: document.getElementById('notes').value.trim()
+  };
+  if (editingId) {
+    const idx = recipes.findIndex(r => r.id === editingId);
+    if (idx !== -1) recipes[idx] = recipe;
+  } else {
+    recipes.push(recipe);
+  }
+  afterChange();
+  closeForm();
+  closeDetail();
+};
+
+document.getElementById('editBtn').onclick = () => {
+  const r = recipes.find(x => x.id === currentDetailId);
+  if (r) {
+    closeDetail();
+    openForm(r);
+  }
+};
+
+document.getElementById('deleteBtn').onclick = () => {
+  if (!currentDetailId || !confirm('Delete this recipe?')) return;
+  recipes = recipes.filter(r => r.id !== currentDetailId);
+  afterChange();
+  closeDetail();
+};
+
+document.getElementById('search').oninput = render;
+document.getElementById('categoryFilter').onchange = render;
+
+document.getElementById('exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(recipes, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `recipes-${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+};
+
+document.getElementById('importBtn').onclick = () => document.getElementById('importFile').click();
+document.getElementById('importFile').onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const imported = JSON.parse(ev.target.result);
+      if (Array.isArray(imported)) {
+        if (confirm(`Import ${imported.length} recipes? This will replace your current collection.`)) {
+          recipes = imported;
+          afterChange();
+          alert('Imported successfully.');
+        }
+      } else {
+        alert('Invalid file format.');
+      }
+    } catch {
+      alert('Could not read the file.');
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+};
+
+// Cloud modal
+document.getElementById('cloudBtn').onclick = () => {
+  document.getElementById('binId').value = cloudConfig.binId || '';
+  document.getElementById('accessKey').value = cloudConfig.accessKey || '';
+  document.getElementById('cloudMessage').textContent = '';
+  document.getElementById('cloudModal').classList.add('open');
+};
+document.getElementById('closeCloudBtn').onclick = () => document.getElementById('cloudModal').classList.remove('open');
+
+document.getElementById('saveCloudBtn').onclick = async () => {
+  cloudConfig.binId = document.getElementById('binId').value.trim();
+  cloudConfig.accessKey = document.getElementById('accessKey').value.trim();
+  saveCloudConfig();
+  document.getElementById('cloudMessage').textContent = 'Saving to cloud…';
+  const ok = await cloudFetch('PUT', recipes);
+  document.getElementById('cloudMessage').textContent = ok ? 'Saved and synced!' : 'Failed — check Bin ID and Access Key.';
+};
+
+document.getElementById('loadCloudBtn').onclick = async () => {
+  document.getElementById('cloudMessage').textContent = 'Loading from cloud…';
+  const ok = await loadFromCloud();
+  document.getElementById('cloudMessage').textContent = ok ? 'Loaded from cloud!' : 'Failed — check settings or bin content.';
+};
+
+document.getElementById('clearCloudBtn').onclick = () => {
+  cloudConfig = { binId: '', accessKey: '' };
+  saveCloudConfig();
+  document.getElementById('binId').value = '';
+  document.getElementById('accessKey').value = '';
+  document.getElementById('cloudMessage').textContent = 'Cloud settings cleared.';
+};
+
+// Close modals on background click
+document.querySelectorAll('.modal').forEach(m => {
+  m.onclick = (e) => {
+    if (e.target === m) m.classList.remove('open');
+  };
+});
+
+// Init
+init();
+</script>
+</body>
+</html>
