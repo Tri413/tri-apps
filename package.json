@@ -1,0 +1,10 @@
+{
+  "name": "tri-apps",
+  "private": true,
+  "scripts": {
+    "test": "node recipe-book/test/sync.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.49.1"
+  }
+}
