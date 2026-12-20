@@ -28,9 +28,9 @@ function recipe(id, title, extra = {}) {
 
 function sampleRecipes() {
   return [
-    recipe('sample-1', 'Thai-Style Slow Cooker Pork Ribs', { category: 'Grilling', servings: '4–6', time: '6–8 hours' }),
+    recipe('sample-1', 'Thai-Style Slow Cooker Pork Ribs', { category: 'Pork', servings: '4–6', time: '6–8 hours' }),
     recipe('sample-2', 'Grilled Swordfish with Lemon-Herb Butter', { category: 'Seafood', time: '20 min' }),
-    recipe('sample-3', 'Grilled Skirt Steak', { category: 'Grilling', time: '15 min + marinate' }),
+    recipe('sample-3', 'Grilled Skirt Steak', { category: 'Beef', time: '15 min + marinate' }),
     recipe('sample-4', 'Classic French Bread', { category: 'Baking', servings: '1 loaf', time: '3 hours' })
   ];
 }
@@ -246,17 +246,41 @@ async function run() {
   }
 
   try {
-    await check('categories include Soups', async () => {
+    await check('categories match the 12-category list', async () => {
       await withPage(browser, { url, record: [] }, async (page) => {
+        const expected = [
+          'Breakfast',
+          'Chicken',
+          'Beef',
+          'Pork',
+          'Seafood',
+          'Pasta',
+          'Soups',
+          'Salads',
+          'Sides',
+          'Baking',
+          'Stocks & Sauces',
+          'Other'
+        ];
         const filter = await page.locator('#categoryFilter option').allTextContents();
         const form = await page.locator('#category option').allTextContents();
-        assert.ok(filter.includes('Soups'));
-        assert.ok(form.includes('Soups'));
+        assert.deepEqual(filter, ['All categories', ...expected]);
+        assert.deepEqual(form, expected);
         assert.deepEqual(await titles(page), [
           'Thai-Style Slow Cooker Pork Ribs',
           'Grilled Swordfish with Lemon-Herb Butter',
           'Grilled Skirt Steak',
           'Classic French Bread'
+        ]);
+        const sampleCategories = await page.evaluate(() => {
+          const stored = JSON.parse(localStorage.getItem('myRecipeBook') || '[]');
+          return stored.map((recipe) => [recipe.title, recipe.category]);
+        });
+        assert.deepEqual(sampleCategories, [
+          ['Thai-Style Slow Cooker Pork Ribs', 'Pork'],
+          ['Grilled Swordfish with Lemon-Herb Butter', 'Seafood'],
+          ['Grilled Skirt Steak', 'Beef'],
+          ['Classic French Bread', 'Baking']
         ]);
       });
     });

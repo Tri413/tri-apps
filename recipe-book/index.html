@@ -145,12 +145,17 @@ footer {
     <input type="search" id="search" placeholder="Search recipes…" aria-label="Search recipes">
     <select id="categoryFilter" aria-label="Filter by category">
       <option value="">All categories</option>
+      <option value="Breakfast">Breakfast</option>
+      <option value="Chicken">Chicken</option>
+      <option value="Beef">Beef</option>
+      <option value="Pork">Pork</option>
       <option value="Seafood">Seafood</option>
-      <option value="Grilling">Grilling</option>
-      <option value="Baking">Baking</option>
-      <option value="Sides">Sides</option>
+      <option value="Pasta">Pasta</option>
       <option value="Soups">Soups</option>
-      <option value="Indian">Indian</option>
+      <option value="Salads">Salads</option>
+      <option value="Sides">Sides</option>
+      <option value="Baking">Baking</option>
+      <option value="Stocks &amp; Sauces">Stocks &amp; Sauces</option>
       <option value="Other">Other</option>
     </select>
     <button id="addBtn">+ Add Recipe</button>
@@ -187,12 +192,17 @@ footer {
       <div class="form-group">
         <label for="category">Category</label>
         <select id="category">
+          <option value="Breakfast">Breakfast</option>
+          <option value="Chicken">Chicken</option>
+          <option value="Beef">Beef</option>
+          <option value="Pork">Pork</option>
           <option value="Seafood">Seafood</option>
-          <option value="Grilling">Grilling</option>
-          <option value="Baking">Baking</option>
-          <option value="Sides">Sides</option>
+          <option value="Pasta">Pasta</option>
           <option value="Soups">Soups</option>
-          <option value="Indian">Indian</option>
+          <option value="Salads">Salads</option>
+          <option value="Sides">Sides</option>
+          <option value="Baking">Baking</option>
+          <option value="Stocks &amp; Sauces">Stocks &amp; Sauces</option>
           <option value="Other">Other</option>
         </select>
       </div>
@@ -771,7 +781,7 @@ function getSampleRecipes() {
     {
       id: crypto.randomUUID(),
       title: "Thai-Style Slow Cooker Pork Ribs",
-      category: "Grilling",
+      category: "Pork",
       servings: "4–6",
       time: "6–8 hours",
       ingredients: "3–4 lbs pork baby back or spare ribs (cut to fit slow cooker)\n⅓ cup soy sauce\n⅓ cup brown sugar (packed)\n3 tbsp fish sauce (or extra soy sauce)\n2 tbsp rice vinegar or lime juice\n1–2 tbsp Thai sweet chili sauce (or sriracha + honey)\n4 garlic cloves, minced\n1 tbsp fresh ginger, grated\n1 tsp black pepper\nOptional: 1 stalk lemongrass (bruised) or 1 tsp lime zest\nFor serving: chopped cilantro, chopped peanuts, lime wedges, green onions",
@@ -791,7 +801,7 @@ function getSampleRecipes() {
     {
       id: crypto.randomUUID(),
       title: "Grilled Skirt Steak",
-      category: "Grilling",
+      category: "Beef",
       servings: "4",
       time: "15 min + marinate",
       ingredients: "1.5–2 lb skirt steak\n3 tbsp soy sauce\n2 tbsp olive oil\n1 tbsp Worcestershire\n2 garlic cloves, minced\n1 tsp black pepper\nOptional: 1 tsp brown sugar or honey",
